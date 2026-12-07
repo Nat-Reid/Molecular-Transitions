@@ -27,5 +27,6 @@ with open("outputs/phi.dcd", "wb") as f:
         print(f"molecular energy: {U(xyz)}")
 
         dcd.writeModel(xyz * unit.nanometer)
+
 with open("outputs/phi.pdb", "w") as f:
     PDBFile.writeFile(adp.topology, xyz0 * unit.nanometer, f)

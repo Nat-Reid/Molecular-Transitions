@@ -1,0 +1,16 @@
+import numpy as np
+
+from modules.landscape import linear_mesh, Landscape
+from modules.phi_psi_potential import ADPPhiPsi
+mesh = linear_mesh(np.array([[-np.pi,np.pi],[-np.pi,np.pi]]), 50)
+# levels = full_range_levels(mesh, ADPPhiPsi)
+levels = np.linspace(-200,100,50)
+# print(levels)
+
+landscape = Landscape(ADPPhiPsi, "adp", mesh, levels)
+
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots()
+print('hellop')
+landscape.plot_contour(ax)
+plt.show()

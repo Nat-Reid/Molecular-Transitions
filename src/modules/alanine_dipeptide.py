@@ -1,15 +1,16 @@
 import numpy as np
 from openmm import unit, Context, LangevinMiddleIntegrator
-from openmm.app import DCDFile, PDBFile
 from openmmtools.testsystems import AlanineDipeptideImplicit
 from Bio.PDB.vectors import calc_dihedral, Vector
 
 adp = AlanineDipeptideImplicit()
-positions = np.asarray(adp.positions.value_in_unit(unit.nanometer))
+xyz0 = np.asarray(adp.positions.value_in_unit(unit.nanometer))
 topology = adp.topology
 integrator = LangevinMiddleIntegrator(310*unit.kelvin, 1/unit.picosecond, 0.002*unit.picoseconds)
 context = Context(adp.system, integrator)
 context.setPositions(adp.positions)
+
+force_unit = unit.kilojoule_per_mole / unit.nanometer
 
 
 def rotate(axis, points, angle):
@@ -41,23 +42,14 @@ def get_angles(topology, xyz):
 
     return calc_dihedral(*phi_vec), calc_dihedral(*psi_vec)
 
-def phi_psi_gradient(xyz, forces):
-    CA_ind = get_atom_index(topology.atoms(),'ALA','CA')
-    N_ind = get_atom_index(topology.atoms(),'ALA','N')
-    C_ind = get_atom_index(topology.atoms(),'ALA','C')
 
-    """xyz, forces: (N,3) arrays in nm and kJ/mol/nm. Returns (dU/dphi, dU/dpsi) in kJ/mol/rad."""
-    def dU_dtheta(p0, p1, idx):
-        k = (p1 - p0) / np.linalg.norm(p1 - p0)
-        r = xyz[idx] - p0
-        torque = np.cross(r, forces[idx]).sum(axis=0)
-        return -k @ torque
-
-    dphi = dU_dtheta(xyz[CA_ind], xyz[N_ind], slice(0, CA_ind))
-    dpsi = dU_dtheta(xyz[CA_ind], xyz[C_ind], slice(C_ind, None))
-    return dphi, dpsi
-
-def U(xyz):
+def ADPpotential(xyz):
     context.setPositions(xyz)
+    # import ipdb; ipdb.set_trace()
+
     return context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+
+def ADPforces(xyz):
+    context.setPositions(xyz)
+    return context.getState(getForces=True).getForces().value_in_unit(force_unit)
 

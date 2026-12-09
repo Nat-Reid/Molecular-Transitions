@@ -4,7 +4,7 @@ from openmm.app import DCDFile, PDBFile
 from openmmtools.testsystems import AlanineDipeptideImplicit
 from Bio.PDB.vectors import calc_dihedral, Vector
 
-from modules.alanine_dipeptide import rotate, get_rotation_axes, get_atom_index, get_angles, U
+from modules.alanine_dipeptide import rotate, get_rotation_axes, get_atom_index, get_angles, ADPpotential
 
 
 adp = AlanineDipeptideImplicit()
@@ -24,7 +24,7 @@ with open("outputs/phi.dcd", "wb") as f:
         xyz[:CA_ind] = rotate(phi_axis, xyz0[:CA_ind], angle)  # atoms after CA are on the CA side of N-CA
         xyz[C_ind:] = rotate(psi_axis, xyz0[C_ind:], -angle)  # before C are on the CA side of N-CA
 
-        print(f"molecular energy: {U(xyz)}")
+        print(f"molecular energy: {ADPpotential(xyz)}")
 
         dcd.writeModel(xyz * unit.nanometer)
 

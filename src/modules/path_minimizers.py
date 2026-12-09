@@ -46,3 +46,8 @@ def _get_tangents_henkelman(path, energies):
 
 def neb_henkelman(path, potential):
     pass
+
+# From Lee, Lee, Joung, Lee, and Brooks, 2016
+def discrete_OM_action(path, potential):
+        
+    pass

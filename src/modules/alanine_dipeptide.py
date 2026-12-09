@@ -45,7 +45,6 @@ def get_angles(topology, xyz):
 
 def ADPpotential(xyz):
     context.setPositions(xyz)
-    # import ipdb; ipdb.set_trace()
 
     return context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
 

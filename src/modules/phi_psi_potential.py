@@ -1,7 +1,8 @@
 import numpy as np
 
 from modules.relax import relax_phi_psi
-from modules.alanine_dipeptide import xyz0, get_rotation_axes, get_atom_index, adp, rotate, ADPforces, ADPpotential
+from modules.alanine_dipeptide import xyz0, get_rotation_axes, get_atom_index, adp, ADPforces, ADPpotential
+from modules.potentials import Potential
 
 phi_axis, psi_axis = get_rotation_axes(adp.topology, xyz0)
 
@@ -11,7 +12,7 @@ C_ind = get_atom_index(adp.topology.atoms(),'ALA','C')
 
 #TODO: record new angles which get nudged a little during relaxation
 def phi_psi_gradient(phi,psi):
-    xyz = relax_phi_psi(xyz0.copy(),phi,psi)
+    xyz = relax_phi_psi(phi,psi)
 
     forces = ADPforces(xyz)
 
@@ -28,7 +29,8 @@ def phi_psi_gradient(phi,psi):
 
 #TODO: record new angles which get nudged a little during relaxation
 def phi_psi_potential(phi,psi):
-    xyz = relax_phi_psi(xyz0.copy(),phi,psi)
+    xyz = relax_phi_psi(phi,psi)
+    # import ipdb; ipdb.set_trace()
 
     return ADPpotential(xyz)
 

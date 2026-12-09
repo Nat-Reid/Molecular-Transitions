@@ -23,9 +23,16 @@ class Landscape:
     levels: np.ndarray
     minima: np.ndarray | None = None
 
-    def plot_contour(self, ax):
+    def plot_contour(self, ax, filename=None):
         """Filled contour plot of a 2D landscape on a matplotlib Axes."""
         Z = self.potential(self.mesh)
+        if filename:
+            with open(filename, "w") as f:
+                f.write("# Z values #\n")
+                np.savetxt(f, Z)
+                f.write("\n# Mesh #\n")
+                np.savetxt(f, self.mesh)
+
         return ax.contourf(*self.mesh, Z, levels=self.levels,
                         cmap="viridis")
 

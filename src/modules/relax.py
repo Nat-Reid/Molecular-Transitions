@@ -12,15 +12,18 @@ from modules.alanine_dipeptide import (context, topology, xyz0, get_atom_index,
 
 
 class DCDMinimizationReporter(MinimizationReporter):
-    def __init__(self, dcd, interval=1):
+    def __init__(self, dcd, interval=1, fixed_positions=None):
         super().__init__()
         self.dcd = dcd
         self.interval = interval
         self.count = 0
+        # self.fixed_positions = fixed_positions
 
     def report(self, iteration, x, grad, *args):
         if self.count % self.interval == 0:
             pos = np.asarray(x).reshape(-1, 3) * unit.nanometer
+            # if self.fixed_positions:
+            #     pass
             self.dcd.writeModel(pos)
         self.count += 1
         return False

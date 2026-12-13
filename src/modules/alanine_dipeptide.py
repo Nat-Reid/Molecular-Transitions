@@ -42,6 +42,16 @@ def get_angles(topology, xyz):
 
     return calc_dihedral(*phi_vec), calc_dihedral(*psi_vec)
 
+def rotate_positions_phi_psi(phi,psi, xyz0, topology):
+    CA_ind = get_atom_index(topology.atoms(),'ALA','CA')
+    C_ind = get_atom_index(topology.atoms(),'ALA','C')
+    phi_axis, psi_axis = get_rotation_axes(topology, xyz0)
+    xyz = xyz0.copy()
+    xyz[:CA_ind] = rotate(phi_axis, xyz0[:CA_ind], phi)  # atoms after CA are on the CA side of N-CA
+    xyz[C_ind:] = rotate(psi_axis, xyz0[C_ind:], psi)
+
+    return xyz
+
 
 def ADPpotential(xyz):
     context.setPositions(xyz)

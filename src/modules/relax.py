@@ -45,7 +45,7 @@ class Relaxer:
 
         #TODO: switch for cheaper one?
         integrator = LangevinMiddleIntegrator(temperature, FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
-        self.context = Context(system, integrator)
+        self.context = Context(system, integrator, base_context.getPlatform())
 
     def relax(self, xyz, fixed_indices, *, filename=None,
               tolerance=10, max_iterations=1000, interval=10):

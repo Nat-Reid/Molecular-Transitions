@@ -104,11 +104,51 @@ def _reparametrize(path):                      # path: (d, N)
     alpha = np.linspace(0, 1, path.shape[1])  # where we want the new points
     return np.array([np.interp(alpha, s, row) for row in path])
 
-def string_step(path, potential, *, delta=DELTA, max_displacement=None):
+def string_step(path, potential, *, delta=DELTA, max_displacement=None, smoothing=0.0):
     """One string-method step: move interior images down the perpendicular
-    gradient, then redistribute them evenly by arc length. No springs, so dt is
-    `delta` itself. max_displacement caps each image's step norm, as in
-    neb_henkelman."""
+    gradient, optionally smooth, then redistribute them evenly by arc length.
+
+    Tangents are central differences, which need no energies (only gradients
+    are evaluated) and, unlike Henkelman's energy-based tangents, don't switch
+    direction at energy extrema, which seeds kinks. The gradient is still
+    projected perpendicular to the path before preconditioning: without the
+    projection, a preconditioner would change the converged path (its fixed
+    points would be where (P^-1 grad) is parallel to the path, not grad).
+
+    delta : timestep (no springs, so used as is).
+    max_displacement : caps each image's step norm, as in neb_henkelman.
+    smoothing : s in x_i <- (1 - s) x_i + s (x_{i-1} + x_{i+1}) / 2 before
+        reparametrizing, which damps zigzags between neighbouring images
+        (E, Ren & Vanden-Eijnden, J. Chem. Phys. 126, 164103 (2007)). It
+        also pulls the path slightly straighter, so keep it small; 0 is off.
+    """
+    path = path.copy()
+
+    grads = potential.grad(path[:, 1:-1])
+    tangents = path[:, 2:] - path[:, :-2]
+    tangents = tangents / np.maximum(np.linalg.norm(tangents, axis=0, keepdims=True), 1e-12)
+    grad_perp = grads - np.sum(
+                grads * tangents, axis=0, keepdims=True
+            ) * tangents
+
+    step = -delta * potential.precondition(path[:, 1:-1], grad_perp)
+
+    if max_displacement is not None:
+        norms = np.linalg.norm(step, axis=0)
+        step = step * np.minimum(1.0, max_displacement / np.maximum(norms, 1e-300))
+
+    path[:, 1:-1] += step
+
+    if smoothing:
+        path[:, 1:-1] = ((1 - smoothing) * path[:, 1:-1]
+                         + smoothing * 0.5 * (path[:, :-2] + path[:, 2:]))
+
+    return _reparametrize(path)
+
+
+def _string_step_henkelman_tangents(path, potential, *, delta=DELTA, max_displacement=None):
+    """Unused: previous string_step, with Henkelman (energy-based) tangents.
+    Kept for reference; it formed kinks at energy maxima."""
     path = path.copy()
 
     energies = potential(path)

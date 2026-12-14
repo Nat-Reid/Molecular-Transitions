@@ -1,5 +1,5 @@
 import numpy as np
-from openmm import unit, Context, LangevinMiddleIntegrator
+from openmm import unit, Context, LangevinMiddleIntegrator, Platform
 from openmmtools.testsystems import AlanineDipeptideVacuum
 from Bio.PDB.vectors import calc_dihedral, Vector
 
@@ -15,7 +15,10 @@ adp = AlanineDipeptideVacuum(constraints=None)
 xyz0 = np.asarray(adp.positions.value_in_unit(unit.nanometer))
 topology = adp.topology
 integrator = LangevinMiddleIntegrator(310*unit.kelvin,  FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
-context = Context(adp.system, integrator)
+# Reference platform: for a 22-atom molecule, GPU (OpenCL, the default here)
+# transfer overhead dominates. Energy + forces take ~11 us on Reference vs
+# ~1.5 ms on OpenCL, in double precision.
+context = Context(adp.system, integrator, Platform.getPlatformByName("Reference"))
 context.setPositions(adp.positions)
 
 force_unit = unit.kilojoule_per_mole / unit.nanometer

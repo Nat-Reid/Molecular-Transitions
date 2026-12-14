@@ -11,6 +11,7 @@ dependencies = [
     "scipy",
     "matplotlib",
     "openmm",
+    "mdtraj",
     "openmmtools",
     "biopython"
 ]

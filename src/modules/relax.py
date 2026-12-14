@@ -47,7 +47,7 @@ class Relaxer:
         integrator = LangevinMiddleIntegrator(temperature, FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
         self.context = Context(system, integrator)
 
-    def relax(self, xyz, fixed_indices, filename=None,
+    def relax(self, xyz, fixed_indices, *, filename=None,
               tolerance=10, max_iterations=1000, interval=10):
         pos = _to_nm(xyz)
         fixed = set(fixed_indices)
@@ -81,7 +81,7 @@ def _to_nm(xyz):
 relaxer = Relaxer(context, topology)   # built once, reused for every call
 
 
-def relax_phi_psi(phi, psi, filename=None):
+def relax_phi_psi(phi, psi, *, filename=None):
     C_ACE  = get_atom_index(topology.atoms(), 'ACE', 'C')
     N_ALA  = get_atom_index(topology.atoms(), 'ALA', 'N')
     CA_ALA = get_atom_index(topology.atoms(), 'ALA', 'CA')
@@ -90,8 +90,8 @@ def relax_phi_psi(phi, psi, filename=None):
 
     xyz = rotate_positions_phi_psi(phi,psi,xyz0, topology)
 
-    return relaxer.relax(xyz, [C_ACE, N_ALA, CA_ALA, C_ALA, N_NME], filename)
+    return relaxer.relax(xyz, [C_ACE, N_ALA, CA_ALA, C_ALA, N_NME], filename=filename)
 
 
 if __name__ == "__main__":
-    relax_phi_psi(np.pi, np.pi, sys.argv[1] if len(sys.argv) > 1 else None)
+    relax_phi_psi(np.pi, np.pi, filename=sys.argv[1] if len(sys.argv) > 1 else None)

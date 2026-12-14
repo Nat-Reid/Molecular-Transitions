@@ -51,6 +51,11 @@ class Potential:
         Failure only emits a warning. Summed potentials (`+`)
         skip the check since its assumed it was run for its summands
     name : label used in `repr` (keyword-only)
+    preconditioner : optional (x, v) -> P(x)^-1 v, both of shape (d, ...),
+        where P(x) is a positive-definite approximation to the Hessian at x
+        (keyword-only). Minimizers apply it to their step direction via
+        `precondition`. None means the identity. Not carried through `+` or
+        ufuncs (the result uses the identity), since the Hessian changes.
     """
 
     dim: int
@@ -58,6 +63,9 @@ class Potential:
     grad: Callable[[np.ndarray], np.ndarray]
     check: InitVar[bool] = True
     name: str = field(default="", kw_only=True)
+    preconditioner: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = field(
+        default=None, kw_only=True
+    )
 
     POINTS_PER_DIM = 3
 
@@ -67,6 +75,12 @@ class Potential:
 
     def __call__(self, x_: np.ndarray) -> np.ndarray:
         return self.fn(x_)
+
+    def precondition(self, x_: np.ndarray, v_: np.ndarray) -> np.ndarray:
+        """Apply P(x)^-1 to v, both of shape (d, ...). Identity if no preconditioner."""
+        if self.preconditioner is None:
+            return v_
+        return self.preconditioner(x_, v_)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(name={self.name!r})"
@@ -96,6 +110,7 @@ class Potential:
     def check_gradient(
         self,
         n_points: int | None = None,
+        *,
         h: float = 1e-6,
         rtol: float = 1e-4,
         seed: int = 0,

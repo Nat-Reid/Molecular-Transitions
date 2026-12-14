@@ -46,7 +46,12 @@ def _get_tangents_henkelman(path, energies):
         np.linalg.norm(tau, axis=0, keepdims=True), 1e-12
     )
 
-def neb_henkelman(path, potential):
+def neb_henkelman(path, potential, *, delta=DELTA, spring_constant=SPRING_CONSTANT,
+                  bending_constant=BENDING_CONSTANT, max_displacement=None):
+    """One NEB step. max_displacement, if given, caps the norm of each image's
+    step (in the path's coordinate units), keeping its direction. It only
+    rescales steps, so fixed points are unchanged; it turns stiffness-driven
+    blow-ups into slow progress. None means no cap."""
     updated = path.copy()
 
     # Segment displacements and lengths
@@ -63,7 +68,7 @@ def neb_henkelman(path, potential):
         ) * tangents
 
     spring_force = (
-            SPRING_CONSTANT
+            spring_constant
             * (lengths[1:] - lengths[:-1])
             * tangents
         )
@@ -71,16 +76,56 @@ def neb_henkelman(path, potential):
     lap = path[:, :-2] - 2 * path[:, 1:-1] + path[:, 2:]
     # keep only the part perpendicular to the path
     lap_perp = lap - np.sum(lap * tangents, axis=0, keepdims=True) * tangents
-    bend_force = BENDING_CONSTANT * lap_perp
+    bend_force = bending_constant * lap_perp
 
     force = -grad_perp + spring_force + bend_force
 
     # Limit timestep for explicit spring relaxation
-    dt = min(DELTA, 0.4 / (SPRING_CONSTANT + 1e-12))
+    dt = min(delta, 0.4 / (spring_constant + 1e-12))
 
-    updated[:, 1:-1] += dt * force
+    # Precondition the full (Euclidean) NEB force. P is invertible, so the fixed
+    # points (force == 0), and hence the converged path, are unchanged.
+    # Simplified from Makri, Ortner & Kermode, J. Chem. Phys. 150, 094109 (2019),
+    # doi:10.1063/1.5064465, who also use P as the metric for the projections.
+    step = dt * potential.precondition(path[:, 1:-1], force)
+
+    if max_displacement is not None:
+        norms = np.linalg.norm(step, axis=0)
+        step = step * np.minimum(1.0, max_displacement / np.maximum(norms, 1e-300))
+
+    updated[:, 1:-1] += step
 
     return updated  
+
+def _reparametrize(path):                      # path: (d, N)
+    seg = np.linalg.norm(np.diff(path, axis=1), axis=0)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    s /= s[-1]                                # arc length fraction at each point
+    alpha = np.linspace(0, 1, path.shape[1])  # where we want the new points
+    return np.array([np.interp(alpha, s, row) for row in path])
+
+def string_step(path, potential, *, delta=DELTA, max_displacement=None):
+    """One string-method step: move interior images down the perpendicular
+    gradient, then redistribute them evenly by arc length. No springs, so dt is
+    `delta` itself. max_displacement caps each image's step norm, as in
+    neb_henkelman."""
+    path = path.copy()
+
+    energies = potential(path)
+    grads = potential.grad(path[:, 1:-1])
+    tangents = _get_tangents_henkelman(path, energies)
+    grad_perp = grads - np.sum(
+                grads * tangents, axis=0, keepdims=True
+            ) * tangents
+
+    step = -delta * potential.precondition(path[:, 1:-1], grad_perp)
+
+    if max_displacement is not None:
+        norms = np.linalg.norm(step, axis=0)
+        step = step * np.minimum(1.0, max_displacement / np.maximum(norms, 1e-300))
+
+    path[:, 1:-1] += step
+    return _reparametrize(path)
 
 # From Lee, Lee, Joung, Lee, and Brooks, 2016
 def discrete_OM_action(path, potential):

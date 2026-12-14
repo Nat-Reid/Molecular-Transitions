@@ -6,7 +6,12 @@ from Bio.PDB.vectors import calc_dihedral, Vector
 from modules.constants import FRICTION_COEFFICIENT
 
 
-adp = AlanineDipeptideVacuum()
+# No constraints: the default (HBonds) removes the X-H bond terms from the
+# energy, which only makes sense if something enforces the bond lengths, as an
+# integrator does. ADPpotential/ADPforces evaluate arbitrary positions, so every
+# bond needs its real spring. Without constraints, Langevin dynamics with this
+# system needs a timestep of ~0.5 fs (not 2 fs) to resolve X-H vibrations.
+adp = AlanineDipeptideVacuum(constraints=None)
 xyz0 = np.asarray(adp.positions.value_in_unit(unit.nanometer))
 topology = adp.topology
 integrator = LangevinMiddleIntegrator(310*unit.kelvin,  FRICTION_COEFFICIENT, 0.002*unit.picoseconds)

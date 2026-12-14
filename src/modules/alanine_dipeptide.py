@@ -1,12 +1,15 @@
 import numpy as np
 from openmm import unit, Context, LangevinMiddleIntegrator
-from openmmtools.testsystems import AlanineDipeptideImplicit
+from openmmtools.testsystems import AlanineDipeptideVacuum
 from Bio.PDB.vectors import calc_dihedral, Vector
 
-adp = AlanineDipeptideImplicit()
+from modules.constants import FRICTION_COEFFICIENT
+
+
+adp = AlanineDipeptideVacuum()
 xyz0 = np.asarray(adp.positions.value_in_unit(unit.nanometer))
 topology = adp.topology
-integrator = LangevinMiddleIntegrator(310*unit.kelvin, 1/unit.picosecond, 0.002*unit.picoseconds)
+integrator = LangevinMiddleIntegrator(310*unit.kelvin,  FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
 context = Context(adp.system, integrator)
 context.setPositions(adp.positions)
 
@@ -42,14 +45,17 @@ def get_angles(topology, xyz):
 
     return calc_dihedral(*phi_vec), calc_dihedral(*psi_vec)
 
-def rotate_positions_phi_psi(phi,psi, xyz0, topology):
-    CA_ind = get_atom_index(topology.atoms(),'ALA','CA')
-    C_ind = get_atom_index(topology.atoms(),'ALA','C')
+# now does absolute rotation with respect to dihedral angles instead of relative rotation
+def rotate_positions_phi_psi(phi, psi, xyz0, topology):
+    CA_ind = get_atom_index(topology.atoms(), 'ALA', 'CA')
+    C_ind = get_atom_index(topology.atoms(), 'ALA', 'C')
     phi_axis, psi_axis = get_rotation_axes(topology, xyz0)
-    xyz = xyz0.copy()
-    xyz[:CA_ind] = rotate(phi_axis, xyz0[:CA_ind], phi)  # atoms after CA are on the CA side of N-CA
-    xyz[C_ind:] = rotate(psi_axis, xyz0[C_ind:], psi)
 
+    phi0, psi0 = get_angles(topology, xyz0)   # initial angles
+
+    xyz = xyz0.copy()
+    xyz[:CA_ind] = rotate(phi_axis, xyz0[:CA_ind], phi - phi0)
+    xyz[C_ind:]  = rotate(psi_axis, xyz0[C_ind:],  psi - psi0)
     return xyz
 
 

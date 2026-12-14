@@ -8,7 +8,8 @@ from openmm import (CustomExternalForce, unit, Context, LangevinMiddleIntegrator
                     LocalEnergyMinimizer, MinimizationReporter)
 
 from modules.alanine_dipeptide import (context, topology, xyz0, get_atom_index,
-                                       rotate, get_rotation_axes)
+                                       rotate_positions_phi_psi)
+from modules.constants import FRICTION_COEFFICIENT
 
 
 class DCDMinimizationReporter(MinimizationReporter):
@@ -43,7 +44,7 @@ class Relaxer:
         system.addForce(self.restraint)
 
         #TODO: switch for cheaper one?
-        integrator = LangevinMiddleIntegrator(temperature, 1/unit.picosecond, 0.002*unit.picoseconds)
+        integrator = LangevinMiddleIntegrator(temperature, FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
         self.context = Context(system, integrator)
 
     def relax(self, xyz, fixed_indices, filename=None,
@@ -87,11 +88,7 @@ def relax_phi_psi(phi, psi, filename=None):
     C_ALA  = get_atom_index(topology.atoms(), 'ALA', 'C')
     N_NME  = get_atom_index(topology.atoms(), 'NME', 'N')
 
-    phi_axis, psi_axis = get_rotation_axes(topology, xyz0)
-
-    xyz = xyz0.copy()
-    xyz[:CA_ALA] = rotate(phi_axis, xyz0[:CA_ALA], phi)
-    xyz[C_ALA:]  = rotate(psi_axis, xyz0[C_ALA:], psi)
+    xyz = rotate_positions_phi_psi(phi,psi,xyz0, topology)
 
     return relaxer.relax(xyz, [C_ACE, N_ALA, CA_ALA, C_ALA, N_NME], filename)
 

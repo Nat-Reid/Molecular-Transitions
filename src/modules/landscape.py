@@ -20,18 +20,23 @@ class Landscape:
     potential: Potential
     name: str
     mesh: np.ndarray
-    levels: np.ndarray
+    levels: np.ndarray | int
     minima: np.ndarray | None = None
 
     def plot_contour(self, ax, filename=None):
-        """Filled contour plot of a 2D landscape on a matplotlib Axes."""
+        """
+            Filled contour plot of a 2D landscape on a matplotlib Axes.
+            Z values and mesh are cached into the provided filename if provided
+        """
         Z = self.potential(self.mesh)
         if filename:
             with open(filename, "w") as f:
                 f.write("# Z values #\n")
                 np.savetxt(f, Z)
-                f.write("\n# Mesh #\n")
-                np.savetxt(f, self.mesh)
+                f.write("\n# Mesh X#\n")
+                np.savetxt(f, self.mesh[0])
+                f.write("\n# Mesh Y#\n")
+                np.savetxt(f, self.mesh[1])
 
         return ax.contourf(*self.mesh, Z, levels=self.levels,
                         cmap="viridis")

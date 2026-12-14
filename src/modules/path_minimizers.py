@@ -131,7 +131,10 @@ def string_step(path, potential, *, delta=DELTA, max_displacement=None, smoothin
                 grads * tangents, axis=0, keepdims=True
             ) * tangents
 
-    step = -delta * potential.precondition(path[:, 1:-1], grad_perp)
+    if potential.preconditioner is None:
+        step = -delta * grads                       # simplified string (E, Ren, Vanden-Eijnden 2007)
+    else:
+        step = -delta * potential.precondition(path[:, 1:-1], grad_perp)   # projection needed so P doesn't change the path
 
     if max_displacement is not None:
         norms = np.linalg.norm(step, axis=0)

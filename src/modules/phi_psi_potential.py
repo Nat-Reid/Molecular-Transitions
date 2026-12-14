@@ -1,4 +1,5 @@
 import numpy as np
+from openmm import unit
 
 from modules.relax import relax_phi_psi
 from modules.alanine_dipeptide import xyz0, get_rotation_axes, get_atom_index, adp, ADPforces, ADPpotential
@@ -12,11 +13,15 @@ C_ind = get_atom_index(adp.topology.atoms(),'ALA','C')
 
 #TODO: record new angles which get nudged a little during relaxation
 def phi_psi_gradient(phi,psi):
-    xyz = relax_phi_psi(phi,psi)
+    return phi_psi_gradient_at(relax_phi_psi(phi,psi))
 
-    forces = ADPforces(xyz)
+def phi_psi_gradient_at(xyz):
+    """xyz: relaxed positions (Quantity or (N,3) array in nm). Returns (dU/dphi, dU/dpsi) in kJ/mol/rad."""
+    if unit.is_quantity(xyz):
+        xyz = xyz.value_in_unit(unit.nanometer)
+    xyz = np.asarray(xyz, dtype=float)
+    forces = np.asarray(ADPforces(xyz))
 
-    """xyz, forces: (N,3) arrays in nm and kJ/mol/nm. Returns (dU/dphi, dU/dpsi) in kJ/mol/rad."""
     def dU_dtheta(p0, p1, idx):
         k = (p1 - p0) / np.linalg.norm(p1 - p0)
         r = xyz[idx] - p0

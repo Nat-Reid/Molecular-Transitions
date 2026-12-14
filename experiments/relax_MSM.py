@@ -144,7 +144,7 @@ def animate_neb(
     fig, ax = plt.subplots()
 
     X, Y = np.meshgrid(lin,lin)
-    plt.contourf(X, Y, Z, levels=60)
+    plt.contourf(X, Y, Z, levels=30)
 
 
     ax.set_aspect("equal")

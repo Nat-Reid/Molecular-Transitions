@@ -4,7 +4,7 @@ import sys
 import copy
 import numpy as np
 from openmm.app import DCDFile
-from openmm import (CustomExternalForce, unit, Context, LangevinMiddleIntegrator,
+from openmm import (CustomExternalForce, CustomTorsionForce, unit, Context, LangevinMiddleIntegrator,
                     LocalEnergyMinimizer, MinimizationReporter)
 
 from modules.alanine_dipeptide import (context, topology, xyz0, get_atom_index,
@@ -30,44 +30,85 @@ class DCDMinimizationReporter(MinimizationReporter):
         return False
 
 class Relaxer:
-    def __init__(self, base_context, topology, k=1e6, temperature=310*unit.kelvin):
+    """Energy minimizer with harmonic restraints on a fixed set of dihedrals.
+
+    dihedrals : list of 4-tuples of atom indices, chosen at construction (the
+        number of restrained torsions can't change once the Context exists).
+    k : restraint stiffness, kJ/mol/rad^2.
+
+    Restraining only the dihedrals, rather than pinning the Cartesian
+    positions of their atoms, leaves bond lengths and angles free to relax.
+
+    Minimization runs in two stages. Starting structures can have severe
+    clashes (rigid rotations near phi = psi = 0 put the ACE carbonyl on the
+    NME amide), and with only the dihedrals restrained the minimizer's first
+    steps then twist peptide bonds or tear bonds apart. So stage 1 also pins
+    every heavy atom (and the dihedrals' atoms) in place (k_pin, kJ/mol/nm^2)
+    to clear clashes by moving hydrogens only; stage 2 releases the pins.
+    Pinning only the dihedrals' atoms is not enough: the unpinned methyls
+    still let peptide bonds (omega) twist.
+    """
+    def __init__(self, base_context, topology, dihedrals, k=1e5, k_pin=1e6,
+                 temperature=310*unit.kelvin):
         self.topology = topology
         self.k = k
-        self.n = base_context.getSystem().getNumParticles()
+        self.k_pin = k_pin
 
         system = copy.deepcopy(base_context.getSystem())
-        self.restraint = CustomExternalForce("0.5*k*((x-x0)^2+(y-y0)^2+(z-z0)^2)")
-        for name in ("k", "x0", "y0", "z0"):
-            self.restraint.addPerParticleParameter(name)
-        for i in range(self.n):
-            self.restraint.addParticle(i, [0.0, 0.0, 0.0, 0.0])  # inactive
+
+        self.pinned = sorted({a.index for a in topology.atoms() if a.element.symbol != "H"}
+                             | {i for atoms in dihedrals for i in atoms})
+        self.pins = CustomExternalForce("0.5*k_pin*((x-x0)^2+(y-y0)^2+(z-z0)^2)")
+        self.pins.addGlobalParameter("k_pin", 0.0)
+        for name in ("x0", "y0", "z0"):
+            self.pins.addPerParticleParameter(name)
+        for i in self.pinned:
+            self.pins.addParticle(i, [0.0, 0.0, 0.0])
+        system.addForce(self.pins)
+
+        # Periodic distance from theta0, so the restraint is continuous across +-pi
+        self.restraint = CustomTorsionForce(
+            "0.5*k*dtheta^2; dtheta = min(d, 2*pi - d); d = abs(theta - theta0); pi = 3.141592653589793"
+        )
+        self.restraint.addPerTorsionParameter("k")
+        self.restraint.addPerTorsionParameter("theta0")
+        for atoms in dihedrals:
+            self.restraint.addTorsion(*atoms, [0.0, 0.0])  # inactive
         system.addForce(self.restraint)
 
         #TODO: switch for cheaper one?
         integrator = LangevinMiddleIntegrator(temperature, FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
         self.context = Context(system, integrator, base_context.getPlatform())
 
-    def relax(self, xyz, fixed_indices, *, filename=None,
+    def relax(self, xyz, angles, *, filename=None,
               tolerance=10, max_iterations=1000, interval=10):
+        """Minimize from xyz with each dihedral restrained to its angle in
+        `angles` (radians, same order as the constructor's dihedrals)."""
         pos = _to_nm(xyz)
-        fixed = set(fixed_indices)
 
-        for i in range(self.n):
-            if i in fixed:
-                self.restraint.setParticleParameters(i, i, [self.k, *pos[i]])
-            else:
-                self.restraint.setParticleParameters(i, i, [0.0, 0.0, 0.0, 0.0])
+        for i, theta0 in enumerate(angles):
+            atoms = self.restraint.getTorsionParameters(i)[:4]
+            self.restraint.setTorsionParameters(i, *atoms, [self.k, theta0])
         self.restraint.updateParametersInContext(self.context)
 
+        for j, i in enumerate(self.pinned):
+            self.pins.setParticleParameters(j, i, pos[i])
+        self.pins.updateParametersInContext(self.context)
+
         self.context.setPositions(pos * unit.nanometer)
+
+        def minimize(reporter=None):
+            self.context.setParameter("k_pin", self.k_pin)   # stage 1: clear clashes
+            LocalEnergyMinimizer.minimize(self.context, tolerance, max_iterations, reporter)
+            self.context.setParameter("k_pin", 0.0)          # stage 2: dihedrals only
+            LocalEnergyMinimizer.minimize(self.context, tolerance, max_iterations, reporter)
 
         if filename:
             with open(filename, 'wb') as f:
                 dcd = DCDFile(f, self.topology, dt=0.001*unit.picosecond)
-                reporter = DCDMinimizationReporter(dcd, interval=interval)
-                LocalEnergyMinimizer.minimize(self.context, tolerance, max_iterations, reporter)
+                minimize(DCDMinimizationReporter(dcd, interval=interval))
         else:
-            LocalEnergyMinimizer.minimize(self.context, tolerance, max_iterations)
+            minimize()
 
         return self.context.getState(getPositions=True).getPositions()
 
@@ -78,19 +119,21 @@ def _to_nm(xyz):
     return np.asarray(xyz, dtype=float)
 
 
-relaxer = Relaxer(context, topology)   # built once, reused for every call
+C_ACE  = get_atom_index(topology.atoms(), 'ACE', 'C')
+N_ALA  = get_atom_index(topology.atoms(), 'ALA', 'N')
+CA_ALA = get_atom_index(topology.atoms(), 'ALA', 'CA')
+C_ALA  = get_atom_index(topology.atoms(), 'ALA', 'C')
+N_NME  = get_atom_index(topology.atoms(), 'NME', 'N')
+
+PHI_PSI_DIHEDRALS = [(C_ACE, N_ALA, CA_ALA, C_ALA), (N_ALA, CA_ALA, C_ALA, N_NME)]
+
+relaxer = Relaxer(context, topology, PHI_PSI_DIHEDRALS)   # built once, reused for every call
 
 
 def relax_phi_psi(phi, psi, *, filename=None):
-    C_ACE  = get_atom_index(topology.atoms(), 'ACE', 'C')
-    N_ALA  = get_atom_index(topology.atoms(), 'ALA', 'N')
-    CA_ALA = get_atom_index(topology.atoms(), 'ALA', 'CA')
-    C_ALA  = get_atom_index(topology.atoms(), 'ALA', 'C')
-    N_NME  = get_atom_index(topology.atoms(), 'NME', 'N')
-
     xyz = rotate_positions_phi_psi(phi,psi,xyz0, topology)
 
-    return relaxer.relax(xyz, [C_ACE, N_ALA, CA_ALA, C_ALA, N_NME], filename=filename)
+    return relaxer.relax(xyz, [phi, psi], filename=filename)
 
 
 if __name__ == "__main__":

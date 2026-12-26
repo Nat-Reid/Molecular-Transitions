@@ -7,25 +7,36 @@ A preconditioner is a callable (x_, v_) -> P(x)^-1 v, with x_ and v_ of shape
 Gauss-Newton preconditioner for molecules
 -----------------------------------------
 P(x) = B(x)^T K B(x) + shift * I, where the rows of B are the gradients of the
-bond lengths and bond angles with respect to the Cartesian coordinates (the
-Wilson B matrix) and K holds their force constants from the OpenMM system.
-Since OpenMM's harmonic terms are 0.5 * k * (q - q0)^2, B^T K B is the
-Gauss-Newton approximation of their Hessian: it captures the stiff bonded modes
-and is positive semi-definite. The shift makes P positive definite and sets the
-step scale for everything else (torsions, nonbonded, rigid motion). Bonds
-removed by constraints are not in HarmonicBondForce, so they are (correctly)
-not in P either, since the potential doesn't see them.
+bond lengths, bond angles and improper torsions with respect to the Cartesian
+coordinates (the Wilson B matrix) and K holds their force constants from the
+OpenMM system. Since OpenMM's harmonic terms are 0.5 * k * (q - q0)^2, B^T K B
+is the Gauss-Newton approximation of their Hessian: it captures the stiff
+bonded modes and is positive semi-definite. The shift makes P positive definite
+and sets the step scale for everything else (proper torsions, nonbonded, rigid
+motion). Bonds removed by constraints are not in HarmonicBondForce, so they are
+(correctly) not in P either, since the potential doesn't see them.
+
+Improper torsions (the PeriodicTorsionForce terms whose atoms are not a bonded
+chain) keep carbonyl and amide groups planar. Bonds and angles barely change
+when such a group pyramidalizes, so without impropers in B those out-of-plane
+modes are the stiffest preconditioned ones. An improper's energy is
+k * (1 + cos(n * phi - phi0)), whose curvature at its minimum is k * n^2, used
+as its force constant.
+
+Proper torsions are left out on purpose: they are the soft modes path
+minimization has to move along, and their curvature changes sign.
 
 Simplified from Makri, Ortner & Kermode, J. Chem. Phys. 150, 094109 (2019),
 doi:10.1063/1.5064465
 """
 import numpy as np
-from openmm import unit, HarmonicBondForce, HarmonicAngleForce
+from openmm import unit, HarmonicBondForce, HarmonicAngleForce, PeriodicTorsionForce
 
-# Tuned for alanine dipeptide at a relaxed C7ax geometry (unconstrained system):
-# the condition number of P^-1 H is flat (~500-600) for shifts 3e2-3e3. 3e2
-# keeps the stiffest preconditioned mode at ~360, so dt = 0.002 is stable
-# (dt * 360 < 2) while the softest modes move ~3x faster than with 1e3.
+# Tuned for alanine dipeptide (implicit solvent, unconstrained) at a relaxed
+# minimum with phi, psi = 1.09, -1.09: the condition number of P^-1 H is ~38 at
+# 3e2 (70 at 1e2, 44 at 1e3, 66 at 3e3; ~620 without the impropers). With 3e2
+# the stiffest preconditioned mode is ~23, so steps up to dt ~ 0.08 are stable
+# (dt * 23 < 2), and the softest modes move ~3x faster than with 1e3.
 DEFAULT_SHIFT = 3e2  # kJ/mol/nm^2
 
 
@@ -46,8 +57,29 @@ def _harmonic_terms(system):
             angles[:, :3].astype(int), angles[:, 3])
 
 
+def _improper_terms(system):
+    """Index and force-constant (k * n^2, kJ/mol/rad^2) arrays for the system's
+    improper torsions: PeriodicTorsionForce terms whose atoms i-j-k-l are not a
+    chain of bonds (constrained bonds count as bonds)."""
+    bonded = {frozenset((i, j)) for i, j in
+              (system.getConstraintParameters(n)[:2] for n in range(system.getNumConstraints()))}
+    for force in system.getForces():
+        if isinstance(force, HarmonicBondForce):
+            bonded |= {frozenset(force.getBondParameters(n)[:2]) for n in range(force.getNumBonds())}
+    impropers = []
+    for force in system.getForces():
+        if isinstance(force, PeriodicTorsionForce):
+            for n in range(force.getNumTorsions()):
+                i, j, k, l, periodicity, _, kt = force.getTorsionParameters(n)
+                if not all(frozenset(p) in bonded for p in ((i, j), (j, k), (k, l))):
+                    impropers.append((i, j, k, l, kt.value_in_unit(unit.kilojoule_per_mole) * periodicity**2))
+    impropers = np.array(impropers).reshape(-1, 5)
+    return impropers[:, :4].astype(int), impropers[:, 4]
+
+
 class GaussNewtonPreconditioner:
-    """Gauss-Newton preconditioner built from an OpenMM system's bonds and angles.
+    """Gauss-Newton preconditioner built from an OpenMM system's bonds, angles
+    and improper torsions.
 
     Called as (x_, v_) -> P(x)^-1 v, where x_ and v_ have shape
     (3 * n_atoms, ...): flattened atom-major positions (x0, y0, z0, x1, ...) in
@@ -58,14 +90,16 @@ class GaussNewtonPreconditioner:
         self.n_atoms = system.getNumParticles()
         self.shift = shift
         self.bond_idx, bond_k, self.angle_idx, angle_k = _harmonic_terms(system)
-        self.k = np.concatenate([bond_k, angle_k])
+        self.improper_idx, improper_k = _improper_terms(system)
+        self.k = np.concatenate([bond_k, angle_k, improper_k])
 
     def wilson_B(self, snapshots):
-        """(M, n_atoms, 3) -> (M, n_bonds + n_angles, 3 * n_atoms): gradients of
-        each bond length and bond angle with respect to the Cartesian coordinates."""
+        """(M, n_atoms, 3) -> (M, n_bonds + n_angles + n_impropers, 3 * n_atoms):
+        gradients of each bond length, bond angle and improper torsion with
+        respect to the Cartesian coordinates."""
         M = len(snapshots)
-        n_b, n_a = len(self.bond_idx), len(self.angle_idx)
-        B = np.zeros((M, n_b + n_a, self.n_atoms, 3))
+        n_b, n_a, n_i = len(self.bond_idx), len(self.angle_idx), len(self.improper_idx)
+        B = np.zeros((M, n_b + n_a + n_i, self.n_atoms, 3))
 
         # Bond i-j: d|xi - xj| = u . (dxi - dxj)
         i, j = self.bond_idx.T
@@ -91,7 +125,25 @@ class GaussNewtonPreconditioner:
         B[:, rows, l] = grad_l
         B[:, rows, j] = -(grad_i + grad_l)
 
-        return B.reshape(M, n_b + n_a, 3 * self.n_atoms)
+        # Torsion i-j-k-l (Blondel & Karplus, J. Comput. Chem. 17, 1132 (1996)),
+        # with b1 = xj - xi, b2 = xk - xj, b3 = xl - xk, m = b1 x b2, n = b2 x b3
+        i, j, k, l = self.improper_idx.T
+        rows = n_b + n_a + np.arange(n_i)
+        b1 = snapshots[:, j] - snapshots[:, i]
+        b2 = snapshots[:, k] - snapshots[:, j]
+        b3 = snapshots[:, l] - snapshots[:, k]
+        m, n = np.cross(b1, b2), np.cross(b2, b3)
+        r2 = np.linalg.norm(b2, axis=-1, keepdims=True)
+        grad_i = -r2 * m / np.maximum(np.sum(m * m, axis=-1, keepdims=True), 1e-12)
+        grad_l = r2 * n / np.maximum(np.sum(n * n, axis=-1, keepdims=True), 1e-12)
+        f1 = np.sum(b1 * b2, axis=-1, keepdims=True) / r2**2
+        f3 = np.sum(b3 * b2, axis=-1, keepdims=True) / r2**2
+        B[:, rows, i] = grad_i
+        B[:, rows, j] = f3 * grad_l - (1 + f1) * grad_i
+        B[:, rows, k] = f1 * grad_i - (1 + f3) * grad_l
+        B[:, rows, l] = grad_l
+
+        return B.reshape(M, n_b + n_a + n_i, 3 * self.n_atoms)
 
     def matrix(self, snapshots):
         """(M, n_atoms, 3) -> (M, 3 * n_atoms, 3 * n_atoms) positive-definite P."""

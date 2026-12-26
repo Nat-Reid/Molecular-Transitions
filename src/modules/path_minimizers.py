@@ -81,8 +81,14 @@ def neb_henkelman(path, potential, *, delta=DELTA, spring_constant=SPRING_CONSTA
 
     force = -grad_perp + spring_force + bend_force
 
-    # Limit timestep for explicit spring relaxation
-    dt = min(delta, 0.4 / (spring_constant + 1e-12))
+    # Limit timestep for explicit spring relaxation. Preconditioned, the spring
+    # force is scaled by P^-1 too (at most 1 / shift for GaussNewtonPreconditioner),
+    # so the springs' stiffness is ~spring_constant / shift and this cap would be
+    # far too strict; choose delta to keep dt * 4 * spring_constant / shift < 2.
+    if potential.preconditioner is None:
+        dt = min(delta, 0.4 / (spring_constant + 1e-12))
+    else:
+        dt = delta
 
     # Precondition the full (Euclidean) NEB force. P is invertible, so the fixed
     # points (force == 0), and hence the converged path, are unchanged.

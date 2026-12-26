@@ -1,6 +1,6 @@
 import numpy as np
 from openmm import unit, Context, LangevinMiddleIntegrator, Platform, State
-from openmmtools.testsystems import AlanineDipeptideVacuum
+from openmmtools.testsystems import AlanineDipeptideImplicit
 from Bio.PDB.vectors import calc_dihedral, Vector
 
 from modules.constants import FRICTION_COEFFICIENT
@@ -11,14 +11,18 @@ from modules.constants import FRICTION_COEFFICIENT
 # integrator does. ADPpotential/ADPforces evaluate arbitrary positions, so every
 # bond needs its real spring. Without constraints, Langevin dynamics with this
 # system needs a timestep of ~0.5 fs (not 2 fs) to resolve X-H vibrations.
-adp = AlanineDipeptideVacuum(constraints=None)
+# Implicit solvent (OBC GBSA), the same system as the long simulation in
+# experiments/long_integration.py, so paths and barriers are comparable to it.
+adp = AlanineDipeptideImplicit(constraints=None)
 xyz0 = np.asarray(adp.positions.value_in_unit(unit.nanometer))
 topology = adp.topology
 integrator = LangevinMiddleIntegrator(310*unit.kelvin,  FRICTION_COEFFICIENT, 0.002*unit.picoseconds)
-# Reference platform: for a 22-atom molecule, GPU (OpenCL, the default here)
-# transfer overhead dominates. Energy + forces take ~11 us on Reference vs
-# ~1.5 ms on OpenCL, in double precision.
-context = Context(adp.system, integrator, Platform.getPlatformByName("Reference"))
+# CPU platform, one thread: for a 22-atom molecule, GPU (OpenCL, the default
+# here) transfer overhead dominates, and so does multithreading overhead. In
+# vacuum, Reference was fastest (~11 us per call), but implicit solvent's
+# CustomGBForce is slow on Reference: forces for 49 images take ~32 ms there vs
+# ~4.5 ms on CPU, agreeing to ~7e-4 kJ/mol/nm (CPU is mixed precision).
+context = Context(adp.system, integrator, Platform.getPlatformByName("CPU"), {"Threads": "1"})
 context.setPositions(adp.positions)
 
 force_unit = unit.kilojoule_per_mole / unit.nanometer

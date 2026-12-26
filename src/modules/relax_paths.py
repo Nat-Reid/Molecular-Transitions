@@ -29,6 +29,21 @@ N_ATOMS = xyz0.shape[0]
 # net against stiffness blow-ups; well-behaved steps are smaller than this.
 MAX_IMAGE_DISPLACEMENT = 0.02
 
+# NEB timestep. With the bonds + angles + impropers preconditioner, the
+# stiffest preconditioned mode of the potential is ~23 (see
+# preconditioners.DEFAULT_SHIFT), so dt = 0.03 is stable (0.03 * 23 < 2) with
+# ~3x margin for stiffer geometries along the path. The springs (default
+# SPRING_CONSTANT = 2000) have preconditioned stiffness up to
+# 4 * 2000 / shift ~ 27, also stable (0.03 * 27 < 2). Weak springs don't work:
+# with k = 13, images bunched within ~250 steps and the path tore apart.
+NEB_DELTA = 0.03
+
+# A path counts as converged once the largest gradient perpendicular to it, over
+# its interior images, is below this (kJ/mol/nm). Checked every
+# CONVERGENCE_CHECK_EVERY frames, since each check costs one gradient evaluation.
+CONVERGENCE_TOL = 10.0
+CONVERGENCE_CHECK_EVERY = 50
+
 
 # ---------------------------------------------------------------------------
 # Full-coordinate paths
@@ -112,6 +127,18 @@ def path_to_angles(path):
     return np.array([get_angles(adp.topology, s) for s in path])
 
 
+def max_perpendicular_gradient(path, potential):
+    """Largest norm, over interior images, of the potential's gradient with its
+    component along the path removed, for an (N, N_ATOMS, 3) path. Tangents are
+    central differences. Zero on a minimum energy path."""
+    x_ = flatten_path(path)
+    grads = potential.grad(x_[:, 1:-1])
+    tangents = x_[:, 2:] - x_[:, :-2]
+    tangents = tangents / np.maximum(np.linalg.norm(tangents, axis=0, keepdims=True), 1e-12)
+    grad_perp = grads - np.sum(grads * tangents, axis=0, keepdims=True) * tangents
+    return np.linalg.norm(grad_perp, axis=0).max()
+
+
 def full_coordinate_minimizer(minimizer):
     """Adapt a path minimizer, which works on (d, N) paths, to (N, N_ATOMS, 3) paths."""
     def step(path, potential):
@@ -148,7 +175,8 @@ def animate_neb(
         frames=FRAMES,
         interval=1000//FPS,
         minimizer = full_coordinate_minimizer(
-            partial(neb_henkelman, max_displacement=MAX_IMAGE_DISPLACEMENT, delta=0.002)
+            partial(neb_henkelman, max_displacement=MAX_IMAGE_DISPLACEMENT,
+                    delta=NEB_DELTA)
         ),
         potential = ADP_FULL_COORDINATE_POTENTIAL,
         filename = None
@@ -173,6 +201,7 @@ def animate_neb(
 
     # Animation state: independent copies so the caller's arrays aren't touched
     current_paths = [p.copy() for p in paths]
+    converged = [False] * len(paths)
 
     def draw():
         for i, p in enumerate(current_paths):
@@ -187,7 +216,17 @@ def animate_neb(
 
     def animate(frame):
         for i in range(len(current_paths)):
-            current_paths[i] = minimizer(current_paths[i], potential)
+            if not converged[i]:
+                current_paths[i] = minimizer(current_paths[i], potential)
+        if frame % CONVERGENCE_CHECK_EVERY == 0:
+            for i in range(len(current_paths)):
+                if not converged[i]:
+                    g = max_perpendicular_gradient(current_paths[i], potential)
+                    print(f"frame {frame}: path {i} max |grad_perp| = {g:.1f} kJ/mol/nm")
+                    converged[i] = g < CONVERGENCE_TOL
+            if all(converged):
+                print(f"all paths converged by frame {frame}")
+                animation.event_source.stop()
         return draw()
 
     animation = anim.FuncAnimation(

@@ -15,7 +15,8 @@ from modules.phi_psi_potential import phi_psi_gradient_at
 
 FRAMES = 1000
 FPS = 20
-lin = np.linspace(-np.pi,np.pi,50)
+N = 50
+lin = np.linspace(-np.pi,np.pi,N, endpoint=False)
 
 
 # ---------------------------------------------------------------------------
@@ -48,15 +49,15 @@ def load_or_compute_coarse_grid():
 
 
 def _periodic_bilinear(grid, x_):
-    """Bilinear interpolation of a [psi, phi] grid over lin x lin at
-    x_ = (phi, psi, ...), with angles wrapped to [-pi, pi)."""
-    h = lin[1] - lin[0]
-    u = np.mod(x_ + np.pi, 2 * np.pi) / h               # fractional grid indices
-    i = np.minimum(np.floor(u).astype(int), len(lin) - 2)
-    t = u - i
-    (ip, iq), (tp, tq) = i, t
-    return ((1 - tp) * (1 - tq) * grid[iq, ip] + tp * (1 - tq) * grid[iq, ip + 1]
-            + (1 - tp) * tq * grid[iq + 1, ip] + tp * tq * grid[iq + 1, ip + 1])
+    h = 2 * np.pi / N
+    u = np.mod(x_ + np.pi, 2 * np.pi) / h
+    f = np.floor(u)
+    t = u - f
+    ip, iq = f.astype(int) % N
+    ip1, iq1 = (ip + 1) % N, (iq + 1) % N
+    tp, tq = t
+    return ((1 - tp) * (1 - tq) * grid[iq, ip] + tp * (1 - tq) * grid[iq, ip1]
+            + (1 - tp) * tq * grid[iq1, ip] + tp * tq * grid[iq1, ip1])
 
 
 def coarse_potential(V, dV_dphi, dV_dpsi):
@@ -149,4 +150,5 @@ if __name__ == "__main__":
         for j in range(i+1, len(minima)):
             paths.append(np.unwrap(torus_shortest_path(*minima[i], *minima[j]), axis=0).T)
 
+    # import ipdb; ipdb.set_trace()
     animate_neb(paths, coarse_potential(Z, dZ_dphi, dZ_dpsi))

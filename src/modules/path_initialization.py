@@ -83,26 +83,12 @@ def relaxed_linear_path(phi1,psi1,phi2,psi2, filename=None):
                 real_angles.append(get_angles(adp.topology,relaxed_positions.value_in_unit(unit.nanometer)))
     return real_angles
 
-# def relaxed_linear_path(angles, filename=None):
-#     real_angles = []
-#     if filename:
-#         with open(filename, 'wb') as f:
-#             dcd = DCDFile(f, adp.topology, dt=0.001*unit.picosecond)
-#             for angle in angles:
-#                 relaxed_positions = relax_phi_psi(angle[0],angle[1])
-#                 dcd.writeModel(relaxed_positions)
-#                 real_angles.append(get_angles(adp.topology,relaxed_positions.value_in_unit(unit.nanometer)))
-#     return real_angles
-
-m1 = np.array([ 1.21816858, -1.34639685]) #C7_ax I think
-m2 = np.array([-1.34639685,  1.34639685]) #C7_eq I think
-
-def initialize_path_from_rotation_direction(d1, filename):
+def initialize_path_from_rotation_direction(d1, m1, m2, filename=None):
     # leave minimum 1 going in direction d1, leave minimum 2 going in direction d2, interpolate
     # d1, d2 should maybe be replaced by target intermediate points instead of directions to travel in?
     parts = (
-        torus_shortest_path(*m1, *(m1 + d1)),
-        torus_shortest_path(*(m1 + d1), *m2),
+        torus_shortest_path(*m1, *(m1 + d1), n=25),
+        torus_shortest_path(*(m1 + d1), *m2, n=25)[1:],
     )
     angles = np.concatenate(parts)
     real_angles = []
@@ -113,15 +99,11 @@ def initialize_path_from_rotation_direction(d1, filename):
                 relaxed_positions = relax_phi_psi(angle[0],angle[1])
                 dcd.writeModel(relaxed_positions)
                 real_angles.append(get_angles(adp.topology,relaxed_positions.value_in_unit(unit.nanometer)))
+    else:
+        for angle in angles:
+            relaxed_positions = relax_phi_psi(angle[0],angle[1])
+            real_angles.append(get_angles(adp.topology,relaxed_positions.value_in_unit(unit.nanometer)))
     return real_angles
 
 if __name__ == "__main__":
     animate_relaxation_unfixed(np.pi/2, np.pi, sys.argv[1])
-    # Z = np.loadtxt('Z_1.txt')
-    # minima_indices = find_local_minima_scipy(Z)
-    # lin = np.linspace(-np.pi,np.pi,50)
-    # # Don't know why I need to flip order but I do
-    # minima = np.array((lin[minima_indices[1]],lin[minima_indices[0]]))
-    # paths = []
-    # for _ in range(6):
-    #     pass

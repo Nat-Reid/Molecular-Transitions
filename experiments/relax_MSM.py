@@ -1,4 +1,5 @@
 import os
+import sys
 from functools import partial
 
 import numpy as np
@@ -8,6 +9,7 @@ import matplotlib.pyplot as plt
 from openmm.app import DCDFile
 
 from modules.path_initialization import find_local_minima_scipy, torus_shortest_path, add_nan_breaks, xyz0, adp
+from modules.path_initialization import initialize_path_from_rotation_direction
 from modules.path_minimizers import neb_henkelman, string_step
 from openmm import unit
 
@@ -17,8 +19,8 @@ from modules.potentials import Potential
 from modules.preconditioners import GaussNewtonPreconditioner
 from modules.relax import relax_phi_psi
 
-FRAMES = 1000
-FPS = 20
+FRAMES = 10000
+FPS = 300
 lin = np.linspace(-np.pi,np.pi,50)
 
 N_ATOMS = xyz0.shape[0]
@@ -58,28 +60,38 @@ def relaxed_angle_path_to_positions(angle_path):
 
 INITIAL_PATH_DIR = os.path.join("outputs", "initial_paths")
 
+def write_path_dcd(path, filename):
+    """Write an (N, N_ATOMS, 3) path in nm to a DCD, one image per frame."""
+    os.makedirs(os.path.dirname(filename), exist_ok=True)
+    # Write to a temporary file first so an interrupted run leaves no partial file
+    with open(filename + ".tmp", "wb") as f:
+        dcd = DCDFile(f, adp.topology, dt=1 * unit.femtosecond)
+        for snapshot in path:
+            dcd.writeModel(snapshot * unit.nanometer)
+    os.replace(filename + ".tmp", filename)
 
-def load_or_relax_initial_path(start, end):
+def load_or_relax_initial_path(start, end, direction):
     """Relaxed initial path between two (phi, psi) points, as (N, N_ATOMS, 3) in nm.
 
-    Cached as a DCD in INITIAL_PATH_DIR, named by the endpoint angles. The cache
-    does not know about other settings (number of images, relaxation
-    parameters): delete the files after changing those. Always returns the
-    path as read back from the DCD (float32 precision), so the first run and
-    cached runs start from identical coordinates.
+    The path leaves `start` along the (phi, psi) offset `direction`, then goes
+    by the shortest torus path to `end` (see
+    path_initialization.initialize_path_from_rotation_direction).
+
+    Cached as a DCD in INITIAL_PATH_DIR, named by the endpoint angles and the
+    direction. The cache does not know about other settings (number of images,
+    relaxation parameters): delete the files after changing those. Always
+    returns the path as read back from the DCD (float32 precision), so the
+    first run and cached runs start from identical coordinates.
     """
     filename = os.path.join(
         INITIAL_PATH_DIR,
-        f"phi{start[0]:+.4f}_psi{start[1]:+.4f}_to_phi{end[0]:+.4f}_psi{end[1]:+.4f}.dcd",
+        f"phi{start[0]:+.4f}_psi{start[1]:+.4f}_to_phi{end[0]:+.4f}_psi{end[1]:+.4f}"
+        f"_dir{direction[0]:+.4f}_{direction[1]:+.4f}.dcd",
     )
     if not os.path.exists(filename):
-        path = relaxed_angle_path_to_positions(torus_shortest_path(*start, *end))
         os.makedirs(INITIAL_PATH_DIR, exist_ok=True)
-        # Write to a temporary file first so an interrupted run leaves no partial cache
-        with open(filename + ".tmp", "wb") as f:
-            dcd = DCDFile(f, adp.topology, dt=1 * unit.femtosecond)
-            for snapshot in path:
-                dcd.writeModel(snapshot * unit.nanometer)
+        # Write to a temporary file first so an interrupted run leaves no partial file
+        initialize_path_from_rotation_direction(direction, start, end, filename=filename + ".tmp")
         os.replace(filename + ".tmp", filename)
     traj = mdtraj.load_dcd(filename, top=mdtraj.Topology.from_openmm(adp.topology))
     return traj.xyz.astype(float)  # mdtraj positions are in nm
@@ -136,7 +148,7 @@ def animate_neb(
         frames=FRAMES,
         interval=1000//FPS,
         minimizer = full_coordinate_minimizer(
-            partial(string_step, max_displacement=MAX_IMAGE_DISPLACEMENT, delta=0.002)
+            partial(neb_henkelman, max_displacement=MAX_IMAGE_DISPLACEMENT, delta=0.002)
         ),
         potential = ADP_FULL_COORDINATE_POTENTIAL,
         filename = None
@@ -193,18 +205,61 @@ def animate_neb(
         animation.save(filename, writer=writer)
 
     plt.show()
-    return animation
+    return animation, current_paths
 
 if __name__ == "__main__":
-    Z = np.loadtxt('Z_1.txt')
+    Z = np.loadtxt('Z.txt')
     minima_indices = find_local_minima_scipy(Z)
     # Don't know why I need to flip order but I do
     minima = np.array((lin[minima_indices[1]],lin[minima_indices[0]])).T
+
+    RELAXED_PATH_DIR = os.path.join("outputs", "relaxed_paths")
+
+    N_PATHS = 10
+    rng = np.random.default_rng(1)
+
+    pathnames = []
     paths = []
-    for i in range(len(minima)):
-        for j in range(i+1, len(minima)):
-            paths.append(load_or_relax_initial_path(minima[i], minima[j]))
+    i, j = 0, 1
+    delta = (minima[j] - minima[i] + np.pi) % (2 * np.pi) - np.pi
+    for it in range(N_PATHS):
+        theta = -np.pi + it*2*np.pi/N_PATHS
+        u = np.array([np.cos(theta), np.sin(theta)])
+        copies = delta + 2 * np.pi * np.array([[a, b] for a in (-1, 0, 1) for b in (-1, 0, 1)])
+        for D in sorted(copies, key=lambda D: -(D @ u) / np.linalg.norm(D)):
+            with np.errstate(divide="ignore"):
+                bounds = np.sort([(D - np.pi) / u, (D + np.pi) / u], axis=0)
+            min_length = max(0.0, bounds[0].max())
+            max_length = 0.95 * min(np.pi / np.max(np.abs(u)), bounds[1].min())
+            if min_length < max_length:
+                break
+        dir = rng.uniform(min_length, max_length) * u
+        pathnames.append((minima[i], minima[j], dir))
+        paths.append(load_or_relax_initial_path(minima[i], minima[j], dir))
 
-    animate_neb(paths)
+    # Plot the initial paths on the free-energy contour before relaxing them
+    if '--plot-initial' in sys.argv:
+        fig, ax = plt.subplots()
+        X, Y = np.meshgrid(lin, lin)
+        ax.contourf(X, Y, Z, levels=30)
+        for c, p in zip(plt.cm.tab10(np.arange(len(paths)) % 10), paths):
+            angles = path_to_angles(p)
+            broken = add_nan_breaks(angles)  # don't draw lines across the periodic boundary
+            ax.plot(broken[:, 0], broken[:, 1], color=c, lw=1.5)
+            ax.scatter(angles[:, 0], angles[:, 1], s=35, color=c, zorder=3)
+        ax.set_aspect("equal")
+        ax.set_xlim(-3, 3)
+        ax.set_ylim(-3, 3)
+        ax.set_title("Initial paths")
+        plt.show()
 
-    
+    # import ipdb; ipdb.set_trace()
+
+    _, relaxed_paths = animate_neb(paths)
+
+    for (start, end, dir), path in zip(pathnames, relaxed_paths):
+        write_path_dcd(path, os.path.join(
+            RELAXED_PATH_DIR,
+            f"phi{start[0]:+.4f}_psi{start[1]:+.4f}_to_phi{end[0]:+.4f}_psi{end[1]:+.4f}"
+            f"_dir{dir[0]:+.4f}_{dir[1]:+.4f}.dcd",
+        ))

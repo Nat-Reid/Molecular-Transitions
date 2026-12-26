@@ -1,7 +1,7 @@
 from openmm import unit
 
 DELTA = 0.01
-SPRING_CONSTANT = 200
+SPRING_CONSTANT = 2000
 BENDING_CONSTANT = 10
 
 FRICTION_COEFFICIENT = 1/unit.picosecond

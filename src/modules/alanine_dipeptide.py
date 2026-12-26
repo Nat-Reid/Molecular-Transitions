@@ -1,5 +1,5 @@
 import numpy as np
-from openmm import unit, Context, LangevinMiddleIntegrator, Platform
+from openmm import unit, Context, LangevinMiddleIntegrator, Platform, State
 from openmmtools.testsystems import AlanineDipeptideVacuum
 from Bio.PDB.vectors import calc_dihedral, Vector
 

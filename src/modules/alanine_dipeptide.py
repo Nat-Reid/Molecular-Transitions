@@ -1,9 +1,25 @@
+import os
+
 import numpy as np
 from openmm import unit, Context, LangevinMiddleIntegrator, Platform, State
-from openmmtools.testsystems import AlanineDipeptideImplicit
+from openmmtools.testsystems import AlanineDipeptideImplicit, AlanineDipeptideVacuum
 from Bio.PDB.vectors import calc_dihedral, Vector
 
 from modules.constants import FRICTION_COEFFICIENT
+
+# Solvent model for every test system in the project, chosen with the
+# ADP_SOLVENT environment variable: "implicit" (OBC GBSA, the default) or "vacuum".
+SOLVENT = os.environ.get("ADP_SOLVENT", "vacuum")
+ADPTestSystem = {"implicit": AlanineDipeptideImplicit, "vacuum": AlanineDipeptideVacuum}[SOLVENT]
+
+# Free-energy grid for SOLVENT. The grid in use is named Z.txt and the other is
+# renamed Z_vacuum.txt or Z_implicit.txt, so Z_<SOLVENT>.txt, if present, is
+# this solvent's grid; otherwise Z.txt is.
+Z_FILE = f"Z_{SOLVENT}.txt" if os.path.exists(f"Z_{SOLVENT}.txt") else "Z.txt"
+
+# Everything written under outputs/ goes in a subdirectory per solvent.
+OUTPUT_DIR = os.path.join("outputs", SOLVENT)
+os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
 # No constraints: the default (HBonds) removes the X-H bond terms from the
@@ -11,9 +27,9 @@ from modules.constants import FRICTION_COEFFICIENT
 # integrator does. ADPpotential/ADPforces evaluate arbitrary positions, so every
 # bond needs its real spring. Without constraints, Langevin dynamics with this
 # system needs a timestep of ~0.5 fs (not 2 fs) to resolve X-H vibrations.
-# Implicit solvent (OBC GBSA), the same system as the long simulation in
-# experiments/long_integration.py, so paths and barriers are comparable to it.
-adp = AlanineDipeptideImplicit(constraints=None)
+# Same solvent as the long simulation in experiments/long_integration.py, so
+# paths and barriers are comparable to it.
+adp = ADPTestSystem(constraints=None)
 xyz0 = np.asarray(adp.positions.value_in_unit(unit.nanometer))
 topology = adp.topology
 integrator = LangevinMiddleIntegrator(310*unit.kelvin,  FRICTION_COEFFICIENT, 0.002*unit.picoseconds)

@@ -8,41 +8,44 @@ import matplotlib.pyplot as plt
 from modules.path_initialization import find_local_minima_scipy, torus_shortest_path, add_nan_breaks
 from modules.path_minimizers import neb_henkelman, string_step
 
-
-from modules.alanine_dipeptide import ADPpotential
+from modules.alanine_dipeptide import ADPpotential, OUTPUT_DIR
 from modules.potentials import Potential
 from modules.relax import relax_phi_psi
 from modules.phi_psi_potential import phi_psi_gradient_at
 
-FRAMES = 10000
-FPS = 3
-# Z.txt is sampled on np.linspace(-pi, pi, 50), which repeats -pi as +pi;
-# dropping that last point leaves a 49-point periodic grid equal to this lin.
-N = 49
+FRAMES = 1000
+FPS = 20
+N = 50
 lin = np.linspace(-np.pi,np.pi,N, endpoint=False)
 
 
 # ---------------------------------------------------------------------------
 # Coarse (phi, psi) potential
 #
-# Energy from Z.txt on the lin x lin grid, with dV/dphi, dV/dpsi from periodic
-# central differences, both linearly interpolated. The gradient is the
-# interpolated finite difference, not the derivative of the interpolated
-# energy, so it is not exactly that of the energy.
+# Relaxed energy and torques dU/dphi, dU/dpsi precomputed on the lin x lin
+# grid, then linearly interpolated. The gradient is the interpolated torque,
+# not the derivative of the interpolated energy, so this is a non-physical
+# potential (its gradient is not exactly that of its energy).
 # ---------------------------------------------------------------------------
 
-COARSE_GRID_FILE = 'Z.txt'
+COARSE_GRID_FILE = os.path.join(OUTPUT_DIR, "coarse_phi_psi_grid.txt")
 
 
 def load_or_compute_coarse_grid():
-    """(V, dV_dphi, dV_dpsi), each (N, N) indexed [psi, phi] like
-    np.meshgrid(lin, lin). V is read from COARSE_GRID_FILE, a 50 x 50 grid
-    on np.linspace(-pi, pi, 50); the duplicated +pi row and column are dropped."""
-    V = np.loadtxt(COARSE_GRID_FILE)[:-1, :-1]
-    h = 2 * np.pi / N
-    dV_dphi = (np.roll(V, -1, axis=1) - np.roll(V, 1, axis=1)) / (2 * h)
-    dV_dpsi = (np.roll(V, -1, axis=0) - np.roll(V, 1, axis=0)) / (2 * h)
-    return V, dV_dphi, dV_dpsi
+    """(V, dV_dphi, dV_dpsi), each (len(lin), len(lin)) indexed [psi, phi]
+    like np.meshgrid(lin, lin). Cached in COARSE_GRID_FILE as columns
+    phi psi V dV/dphi dV/dpsi; delete the file after changing lin."""
+    if not os.path.exists(COARSE_GRID_FILE):
+        X, Y = np.meshgrid(lin, lin)
+        rows = []
+        for phi, psi in zip(X.ravel(), Y.ravel()):
+            xyz = relax_phi_psi(phi, psi)
+            rows.append((phi, psi, ADPpotential(xyz), *phi_psi_gradient_at(xyz)))
+        os.makedirs(os.path.dirname(COARSE_GRID_FILE), exist_ok=True)
+        np.savetxt(COARSE_GRID_FILE, rows,
+                   header="phi psi V dV/dphi dV/dpsi  (rad, kJ/mol, kJ/mol/rad)")
+    data = np.loadtxt(COARSE_GRID_FILE)
+    return tuple(data[:, k].reshape(len(lin), len(lin)) for k in (2, 3, 4))
 
 
 def _periodic_bilinear(grid, x_):
@@ -55,6 +58,7 @@ def _periodic_bilinear(grid, x_):
     tp, tq = t
     return ((1 - tp) * (1 - tq) * grid[iq, ip] + tp * (1 - tq) * grid[iq, ip1]
             + (1 - tp) * tq * grid[iq1, ip] + tp * tq * grid[iq1, ip1])
+
 
 def coarse_potential(V, dV_dphi, dV_dpsi):
     return Potential(
@@ -134,36 +138,17 @@ def animate_neb(
     plt.show()
     return animation
 
-from numpy.random import default_rng
-rng = default_rng(1)
 if __name__ == "__main__":
     Z, dZ_dphi, dZ_dpsi = load_or_compute_coarse_grid()
     minima_indices = find_local_minima_scipy(Z)
+    # Z is indexed [psi, phi] (meshgrid convention), hence the flip
     minima = np.array((lin[minima_indices[1]],lin[minima_indices[0]])).T
-
+    # (2, N) paths, unwrapped so neighbouring images are close across the
+    # periodic boundary; the potential wraps angles itself
     paths = []
-    N_PATHS = 10
+    for i in range(len(minima)):
+        for j in range(i+1, len(minima)):
+            paths.append(np.unwrap(torus_shortest_path(*minima[i], *minima[j]), axis=0).T)
 
-    i, j = 0, 1
-    delta = (minima[j] - minima[i] + np.pi) % (2 * np.pi) - np.pi
-    for it in range(N_PATHS):
-        theta = -np.pi + it*2*np.pi/N_PATHS
-        u = np.array([np.cos(theta), np.sin(theta)])
-        copies = delta + 2 * np.pi * np.array([[a, b] for a in (-1, 0, 1) for b in (-1, 0, 1)])
-        for D in sorted(copies, key=lambda D: -(D @ u) / np.linalg.norm(D)):
-            with np.errstate(divide="ignore"):
-                bounds = np.sort([(D - np.pi) / u, (D + np.pi) / u], axis=0)
-            min_length = max(0.0, bounds[0].max())
-            max_length = 0.95 * min(np.pi / np.max(np.abs(u)), bounds[1].min())
-            if min_length < max_length:
-                break
-        dir = rng.uniform(min_length, max_length) * u
-        m1, m2 = minima[i], minima[j]
-        angles = np.concatenate((
-            torus_shortest_path(*m1, *(m1 + dir), n=25),
-            torus_shortest_path(*(m1 + dir), *m2, n=25)[1:],
-        ))
-        # string_step reparametrizes by Euclidean arc length, so remove the 2*pi wrap jumps
-        paths.append(np.unwrap(angles, axis=0).T)
-
-    animate_neb(paths, coarse_potential(Z, dZ_dphi, dZ_dpsi), minimizer=string_step)
+    # import ipdb; ipdb.set_trace()
+    animate_neb(paths, coarse_potential(Z, dZ_dphi, dZ_dpsi))

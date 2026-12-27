@@ -6,12 +6,12 @@ from pathlib import Path
 import mdtraj
 from openmm import unit
 
-from modules.alanine_dipeptide import adp
+from modules.alanine_dipeptide import adp, OUTPUT_DIR
 from modules.path_minimizers import discrete_OM_action, optimal_time_OM_action
-from modules.relax_MSM import flatten_path, ADP_FULL_COORDINATE_POTENTIAL
+from modules.relax_paths import flatten_path, ADP_FULL_COORDINATE_POTENTIAL
 
-RELAXED_PATH_DIR = os.path.join("outputs", "relaxed_paths")
-INITIAL_PATH_DIR = os.path.join("outputs", "initial_paths")
+RELAXED_PATH_DIR = os.path.join(OUTPUT_DIR, "relaxed_paths")
+INITIAL_PATH_DIR = os.path.join(OUTPUT_DIR, "initial_paths")
 
 # Total transition time, in ps, split evenly over the path's P segments
 TOTAL_TIME = 10.0
@@ -31,20 +31,18 @@ def om_action(filename):
     # dt = TOTAL_TIME / (path.shape[1] - 1)
     return optimal_time_OM_action(path, ADP_FULL_COORDINATE_POTENTIAL, MASSES)
 
-directory = Path("outputs/relaxed_paths")
+directory = Path(RELAXED_PATH_DIR)
 
 # Returns a list of Path objects
 files = [f for f in directory.iterdir() if f.is_file()]
 
-# Use .resolve() if you want guaranteed full/absolute paths
-full_paths = [f.resolve() for f in directory.iterdir() if f.is_file()]
-
-NAMES = [str(path) for path in full_paths]
+# Bare filenames: each is joined onto INITIAL_PATH_DIR and RELAXED_PATH_DIR below
+NAMES = [f.name for f in files]
 
 if __name__ == "__main__":
     names = NAMES
     print(f"{'path':<50} {'initial':>14} {'relaxed':>14}")
-    with open('outputs/om_actions.txt','w+') as file:
+    with open(os.path.join(OUTPUT_DIR, "om_actions.txt"),'w+') as file:
         for name in names:
             initial, _ = om_action(os.path.join(INITIAL_PATH_DIR, name))
             relaxed, _ = om_action(os.path.join(RELAXED_PATH_DIR, name))

@@ -48,24 +48,36 @@ def _get_tangents_henkelman(path, energies):
     )
 
 def neb_henkelman(path, potential, *, delta=DELTA, spring_constant=SPRING_CONSTANT,
-                  bending_constant=BENDING_CONSTANT, max_displacement=None):
+                  bending_constant=BENDING_CONSTANT, max_displacement=None,
+                  free_endpoints=False):
     """One NEB step. max_displacement, if given, caps the norm of each image's
     step (in the path's coordinate units), keeping its direction. It only
     rescales steps, so fixed points are unchanged; it turns stiffness-driven
-    blow-ups into slow progress. None means no cap."""
+    blow-ups into slow progress. None means no cap.
+
+    free_endpoints : if True, the two end images also move, by preconditioned
+        steepest descent (dt * P^-1 (-grad V)), so they relax into minima of
+        the potential instead of staying where they started.
+
+    Projections are Euclidean and the resulting force is then preconditioned.
+    Doing the projections in the preconditioner's metric instead (Makri, Ortner
+    & Kermode 2019) was tried for full-atom alanine dipeptide and was unstable:
+    with P ~1000x stiffer along bonds than along soft modes, P-perpendicular
+    steps slid images far along the path and they bunched up within ~250 steps.
+    """
     updated = path.copy()
 
     # Segment displacements and lengths
     displacements = path[:, 1:] - path[:, :-1]
     lengths = np.linalg.norm(displacements, axis=0)
 
-    # Central-difference tangents
     energies = potential(path)
-    grads = potential.grad(path[:, 1:-1])
+    grads = potential.grad(path if free_endpoints else path[:, 1:-1])
+    grads_interior = grads[:, 1:-1] if free_endpoints else grads
     tangents = _get_tangents_henkelman(path, energies)
 
-    grad_perp = grads - np.sum(
-            grads * tangents, axis=0, keepdims=True
+    grad_perp = grads_interior - np.sum(
+            grads_interior * tangents, axis=0, keepdims=True
         ) * tangents
 
     spring_force = (
@@ -92,8 +104,6 @@ def neb_henkelman(path, potential, *, delta=DELTA, spring_constant=SPRING_CONSTA
 
     # Precondition the full (Euclidean) NEB force. P is invertible, so the fixed
     # points (force == 0), and hence the converged path, are unchanged.
-    # Simplified from Makri, Ortner & Kermode, J. Chem. Phys. 150, 094109 (2019),
-    # doi:10.1063/1.5064465, who also use P as the metric for the projections.
     step = dt * potential.precondition(path[:, 1:-1], force)
 
     if max_displacement is not None:
@@ -102,7 +112,15 @@ def neb_henkelman(path, potential, *, delta=DELTA, spring_constant=SPRING_CONSTA
 
     updated[:, 1:-1] += step
 
-    return updated  
+    if free_endpoints:
+        ends = path[:, [0, -1]]
+        end_step = -dt * potential.precondition(ends, grads[:, [0, -1]])
+        if max_displacement is not None:
+            norms = np.linalg.norm(end_step, axis=0)
+            end_step = end_step * np.minimum(1.0, max_displacement / np.maximum(norms, 1e-300))
+        updated[:, [0, -1]] += end_step
+
+    return updated
 
 def _reparametrize(path):                      # path: (d, N)
     seg = np.linalg.norm(np.diff(path, axis=1), axis=0)

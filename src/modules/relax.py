@@ -136,5 +136,16 @@ def relax_phi_psi(phi, psi, *, filename=None):
     return relaxer.relax(xyz, [phi, psi], filename=filename)
 
 
+def minimize_from_phi_psi(phi, psi, *, tolerance=0.1, max_iterations=0):
+    """A local energy minimum of the full system, with nothing restrained, reached
+    from relax_phi_psi(phi, psi). tolerance is OpenMM's, in kJ/mol/nm (the RMS
+    force at which minimization stops); max_iterations 0 means until converged.
+    Returns positions as a Quantity. The minimum's phi, psi can be far from the
+    requested ones: those only choose the starting basin."""
+    context.setPositions(relax_phi_psi(phi, psi))
+    LocalEnergyMinimizer.minimize(context, tolerance, max_iterations)
+    return context.getState(getPositions=True).getPositions(asNumpy=True)
+
+
 if __name__ == "__main__":
     relax_phi_psi(np.pi, np.pi, filename=sys.argv[1] if len(sys.argv) > 1 else None)

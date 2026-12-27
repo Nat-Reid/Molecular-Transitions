@@ -9,15 +9,15 @@ import matplotlib.pyplot as plt
 from openmm.app import DCDFile
 
 from modules.path_initialization import find_local_minima_scipy, torus_shortest_path, add_nan_breaks, xyz0, adp
-from modules.path_initialization import initialize_path_from_rotation_direction
-from modules.path_minimizers import neb_henkelman, string_step
+from modules.path_initialization import initialize_path_from_rotation_direction, interpolate_torsion_jumps
+from modules.path_minimizers import neb_henkelman, string_step, _get_tangents_henkelman
 from openmm import unit
 
-from modules.alanine_dipeptide import rotate_positions_phi_psi, get_angles, ADPpotential, ADPforces
+from modules.alanine_dipeptide import rotate_positions_phi_psi, get_angles, ADPpotential, ADPforces, Z_FILE, OUTPUT_DIR
 from modules.alanine_dipeptide import context as adp_context
 from modules.potentials import Potential
 from modules.preconditioners import GaussNewtonPreconditioner
-from modules.relax import relax_phi_psi
+from modules.relax import relax_phi_psi, minimize_from_phi_psi
 
 FRAMES = 10000
 FPS = 300
@@ -43,6 +43,13 @@ NEB_DELTA = 0.03
 # CONVERGENCE_CHECK_EVERY frames, since each check costs one gradient evaluation.
 CONVERGENCE_TOL = 10.0
 CONVERGENCE_CHECK_EVERY = 50
+
+# At each convergence check, discrete dihedral jumps between neighbouring images
+# (e.g. a methyl rotamer snapping as the backbone turns) larger than
+# JUMP_THRESHOLD are filled in with new images (interpolate_torsion_jumps), up
+# to MAX_IMAGES per path. Initial paths have no jumps over 30 degrees.
+JUMP_THRESHOLD = np.radians(30)
+MAX_IMAGES = 150
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +80,7 @@ def relaxed_angle_path_to_positions(angle_path):
                      for phi, psi in angle_path])
 
 
-INITIAL_PATH_DIR = os.path.join("outputs", "initial_paths")
+INITIAL_PATH_DIR = os.path.join(OUTPUT_DIR, "initial_paths")
 
 def write_path_dcd(path, filename):
     """Write an (N, N_ATOMS, 3) path in nm to a DCD, one image per frame."""
@@ -129,12 +136,16 @@ def path_to_angles(path):
 
 def max_perpendicular_gradient(path, potential):
     """Largest norm, over interior images, of the potential's gradient with its
-    component along the path removed, for an (N, N_ATOMS, 3) path. Tangents are
-    central differences. Zero on a minimum energy path."""
+    component along the path removed, for an (N, N_ATOMS, 3) path. Zero on a
+    minimum energy path.
+
+    Tangents are Henkelman's, the ones neb_henkelman uses, so this goes to ~0
+    where NEB converges. Central-difference tangents differed from them by
+    ~20-25 degrees at some images, which held this measure at ~34 kJ/mol/nm
+    while NEB's own perpendicular gradient fell to ~5."""
     x_ = flatten_path(path)
     grads = potential.grad(x_[:, 1:-1])
-    tangents = x_[:, 2:] - x_[:, :-2]
-    tangents = tangents / np.maximum(np.linalg.norm(tangents, axis=0, keepdims=True), 1e-12)
+    tangents = _get_tangents_henkelman(x_, potential(x_))
     grad_perp = grads - np.sum(grads * tangents, axis=0, keepdims=True) * tangents
     return np.linalg.norm(grad_perp, axis=0).max()
 
@@ -176,7 +187,7 @@ def animate_neb(
         interval=1000//FPS,
         minimizer = full_coordinate_minimizer(
             partial(neb_henkelman, max_displacement=MAX_IMAGE_DISPLACEMENT,
-                    delta=NEB_DELTA)
+                    delta=NEB_DELTA, free_endpoints=True)
         ),
         potential = ADP_FULL_COORDINATE_POTENTIAL,
         filename = None
@@ -220,6 +231,12 @@ def animate_neb(
                 current_paths[i] = minimizer(current_paths[i], potential)
         if frame % CONVERGENCE_CHECK_EVERY == 0:
             for i in range(len(current_paths)):
+                if not converged[i] and len(current_paths[i]) < MAX_IMAGES:
+                    refined = interpolate_torsion_jumps(current_paths[i], adp.topology, threshold=JUMP_THRESHOLD)
+                    if len(current_paths[i]) < len(refined) <= MAX_IMAGES:
+                        print(f"frame {frame}: path {i}: inserted {len(refined) - len(current_paths[i])} images "
+                              f"at torsion jumps ({len(refined)} total)")
+                        current_paths[i] = refined
                 if not converged[i]:
                     g = max_perpendicular_gradient(current_paths[i], potential)
                     print(f"frame {frame}: path {i} max |grad_perp| = {g:.1f} kJ/mol/nm")
@@ -247,12 +264,18 @@ def animate_neb(
     return animation, current_paths
 
 if __name__ == "__main__":
-    Z = np.loadtxt('Z.txt')
+    Z = np.loadtxt(Z_FILE)
     minima_indices = find_local_minima_scipy(Z)
     # Don't know why I need to flip order but I do
     minima = np.array((lin[minima_indices[1]],lin[minima_indices[0]])).T
+    # The grid minima only pick the basins: replace each by the (phi, psi) of
+    # the potential energy minimum reached from it with nothing restrained.
+    # Paths still start from relax_phi_psi at these angles, like every image.
+    minima = np.array([get_angles(adp.topology, np.asarray(minimize_from_phi_psi(*m).value_in_unit(unit.nanometer)))
+                       for m in minima])
+    print("minima (phi, psi):", np.round(minima, 4).tolist())
 
-    RELAXED_PATH_DIR = os.path.join("outputs", "relaxed_paths")
+    RELAXED_PATH_DIR = os.path.join(OUTPUT_DIR, "relaxed_paths")
 
     N_PATHS = 10
     rng = np.random.default_rng(1)

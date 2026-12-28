@@ -8,7 +8,7 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-## Run (vacuum, the default)
+## Run NEB experiments
 
 Run every command from the repo root. Results are written to `outputs/vacuum/`.
 
